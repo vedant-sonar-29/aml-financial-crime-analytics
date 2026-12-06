@@ -87,7 +87,7 @@ jobs:
         run: python -m ml.score --top-k 10
       - name: Keep the MLflow tracking store and model artifacts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: mlflow-model-registry
           path: |
