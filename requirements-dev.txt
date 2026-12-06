@@ -1,0 +1,5 @@
+-r requirements-dashboard.txt
+-r requirements-ml.txt
+-r requirements-lint.txt
+pytest==9.2.0
+pytest-cov==7.1.0

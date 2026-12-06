@@ -1,0 +1,10 @@
+# Send only what the Dockerfile copies: smaller context, faster builds, no stray secrets.
+**
+!Dockerfile
+!requirements-dashboard.txt
+!AMLSim-master/dashboard.py
+!AMLSim-master/outputs/sample/transactions.csv
+!AMLSim-master/outputs/sample/accounts.csv
+!AMLSim-master/outputs/sample/alert_transactions.csv
+!AMLSim-master/outputs/sample/alert_accounts.csv
+!AMLSim-master/outputs/sample/sar_accounts.csv

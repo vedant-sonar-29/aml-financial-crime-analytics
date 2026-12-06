@@ -1,0 +1,7 @@
+KPI,Actual,Denominator / note
+Suspicious-account rate,0.050484094052558784,account-level
+Suspicious-transfer rate,0.0005351688251809282,transfer-level
+Mean transaction value,540.9377834953934,transfer-level
+Alert account rows,73.0,alert file rows; may not be unique people/cases
+Review precision at 5%,0.3424657534246575,OOF queue; label proxy
+Review coverage at 5%,0.3424657534246575,OOF queue; label proxy

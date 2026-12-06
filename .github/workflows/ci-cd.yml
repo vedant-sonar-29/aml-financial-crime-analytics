@@ -1,0 +1,226 @@
+# CI/CD for the AMLSim financial-crime analytics project.
+#
+#   every pull request / push  ->  lint, tests, model quality gate, simulator tests, image build + smoke test
+#   push to main               ->  same checks, then publish the tested image to GHCR, then deploy
+#   tag v*                     ->  same checks, then publish a versioned image (e.g. 1.2.0)
+#
+# Design notes and the reasoning behind each choice: docs/CICD.md
+
+name: CI/CD
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+# Least privilege: jobs can read the repo and nothing else unless they opt in below.
+permissions:
+  contents: read
+
+# A new push to a PR cancels that PR's older run. Runs on main are never cancelled,
+# so a publish or deploy cannot be killed half-way.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  PYTHON_VERSION: "3.12" # also the Docker base image, so CI and production run the same interpreter
+
+jobs:
+  # ---------------------------------------------------------------- CI: fast feedback
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements-lint.txt
+      - run: pip install -r requirements-lint.txt
+      - run: ruff check .
+
+  test:
+    name: Unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements-*.txt
+      - run: pip install -r requirements-dev.txt
+      - name: Run tests (dashboard, feature engineering, MLflow, quality gate)
+        run: python -m pytest --cov=ml --cov-report=term-missing
+
+  # ---------------------------------------------------------------- CI: the MLflow part
+  ml-pipeline:
+    name: Model training and quality gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements-*.txt
+      - run: pip install -r requirements-ml.txt
+      - name: Train candidates, log runs and register versions in MLflow
+        env:
+          # Optional. If the secret is not defined this is empty and ml/train.py falls back
+          # to a local SQLite store, which is uploaded as an artifact below.
+          MLFLOW_TRACKING_URI: ${{ secrets.MLFLOW_TRACKING_URI }}
+        run: python -m ml.train --output-json mlflow-summary.json
+      - name: Quality gate (fails the build if the champion model regressed)
+        run: python -m ml.gate --summary mlflow-summary.json
+      - name: Score accounts with the registered champion (proves the registry round-trip)
+        env:
+          MLFLOW_TRACKING_URI: ${{ secrets.MLFLOW_TRACKING_URI }}
+        run: python -m ml.score --top-k 10
+      - name: Keep the MLflow tracking store and model artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mlflow-model-registry
+          path: |
+            mlflow-summary.json
+            mlflow.db
+            mlartifacts/
+          retention-days: 14
+          if-no-files-found: ignore
+
+  # ---------------------------------------------------------------- CI: the simulator
+  simulator-java:
+    name: Simulator (Java)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: AMLSim-master
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "11" # the bundled MASON jar is Java 11 bytecode
+          cache: maven
+      # MASON is not on Maven Central, so register the bundled jar before building.
+      - run: mvn -B -q install:install-file -Dfile=jars/mason-20.jar -DgroupId=mason -DartifactId=mason -Dversion=20 -Dpackaging=jar
+      - run: mvn -B package
+
+  simulator-python:
+    name: Simulator (legacy Python)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      # The upstream simulator needs networkx 1.11, which only runs on old Python,
+      # so its tests run in a throw-away Python 3.7 container.
+      - name: Run simulator tests in Python 3.7
+        run: |
+          docker run --rm -v "$PWD/AMLSim-master:/src:ro" python:3.7-slim bash -ec '
+            cp -r /src/scripts /src/tests /src/paramFiles /tmp/
+            cd /tmp
+            pip install -q "numpy<1.22" networkx==1.11 "decorator<5" python-dateutil Faker pytest
+            PYTHONPATH=scripts:tests python -m pytest -q -p no:cacheprovider tests/*_test.py
+          '
+
+  # ---------------------------------------------------------------- CD: build once, test, publish
+  docker:
+    name: Docker image
+    needs: [lint, test, ml-pipeline, simulator-java, simulator-python]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write # lets GITHUB_TOKEN push to ghcr.io; only this job gets it
+    env:
+      # Publish only from main or a version tag, never from a pull request.
+      PUBLISH: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Lower-case the image name (GHCR requires it)
+        run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+      - id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=sha
+            type=semver,pattern={{version}}
+      - uses: docker/setup-buildx-action@v4
+      - name: Build the image (not pushed yet)
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          load: true
+          push: false
+          tags: |
+            ${{ steps.meta.outputs.tags }}
+            app:ci
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Smoke test 1/2 - the container starts and reports healthy
+        run: |
+          docker run -d --name app -p 8501:8501 app:ci
+          for i in $(seq 1 30); do
+            curl -fsS http://127.0.0.1:8501/_stcore/health && exit 0
+            sleep 2
+          done
+          docker logs app
+          exit 1
+      - name: Smoke test 2/2 - the dashboard renders inside the container
+        run: |
+          docker exec app python -c "from streamlit.testing.v1 import AppTest; a = AppTest.from_file('/app/dashboard.py', default_timeout=120).run(); assert a.metric and not a.exception and not a.error"
+      - name: Log in to GitHub Container Registry
+        if: env.PUBLISH == 'true'
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish the image that was just tested
+        if: env.PUBLISH == 'true'
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }} # via env, not inlined in the script (avoids script injection)
+        run: |
+          docker push --all-tags "$IMAGE"
+          {
+            echo "### Image published"
+            echo
+            echo "Tags: \`$(echo "$TAGS" | sed 's#.*:##' | paste -sd ' ')\`"
+            echo
+            echo "    docker run -p 8501:8501 $IMAGE:latest"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  deploy:
+    name: Deploy
+    needs: docker
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Shows up under the repository's Deployments tab. Add "required reviewers" to the
+    # production environment (Settings > Environments) to turn this into a manual approval.
+    environment:
+      name: production
+    steps:
+      # Add a repository secret DEPLOY_HOOK_URL (e.g. a Render deploy hook) to switch this on.
+      - name: Tell the hosting platform to pull the new image
+        env:
+          DEPLOY_HOOK_URL: ${{ secrets.DEPLOY_HOOK_URL }}
+        run: |
+          if [ -z "$DEPLOY_HOOK_URL" ]; then
+            echo "::notice::DEPLOY_HOOK_URL is not set. The new image is on GHCR, but no hosting platform was notified."
+            exit 0
+          fi
+          curl -fsS -X POST "$DEPLOY_HOOK_URL"

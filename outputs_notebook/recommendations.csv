@@ -1,0 +1,7 @@
+Recommendation,Evidence,Expected impact,Owner,Timeline,Limit,KPI
+Rank accounts by OOF behavior score,5% queue coverage=34.2%; precision=34.2%,Prioritize analyst review,AML operations,30-day shadow pilot,Synthetic-only validation,Coverage and precision at fixed capacity
+Keep degree as a comparator,Busy rule captures 8 suspicious accounts at 5%,Benchmark lift over simple rule,Model risk,30 days,Busy legitimate hubs can be false alarms,Lift over degree baseline
+Add network-flow explanations,Use in/out counterparties and net flow features,Give reviewers interpretable context,Investigations,60 days,Features are full-period aggregates,Reviewer usefulness rating
+Track false alarms by activity tier,Separate high-activity normal accounts,Avoid hub-driven queue burden,AML operations,30 days,Synthetic labels may not match real case outcomes,False-alarm rate by tier
+Run a controlled pilot,Pre-register primary metric and guardrails,Estimate operational impact,Compliance + model risk,90 days,Label delay and contamination,Confirmed cases per review hour
+Monitor drift and label maturity,"Monthly volume, precision and score drift",Trigger review before model use expands,Data science,Monthly,Only one simulator seed,Drift and label quality
