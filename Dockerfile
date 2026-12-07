@@ -1,6 +1,6 @@
 # Image for the AMLSim financial-crime analytics dashboard.
 # Same interpreter version as CI (3.12) so "works in CI" means "works in the image".
-FROM python:3.12-slim
+FROM python:3.15-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
